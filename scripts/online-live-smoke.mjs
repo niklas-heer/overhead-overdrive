@@ -20,7 +20,16 @@ try {
   await host.locator("#online-room:not(.hidden)").waitFor();
   const code = await host.evaluate(() => window.__OVERDRIVE__.roomCode);
   assert.match(code, /^[a-f0-9]{24}$/);
-  await guest.locator("#online-code").fill(code);
+  // Pasting a complete invitation must retain all 24 characters of the code.
+  const input = guest.locator("#online-code");
+  for (const host of [
+    "overhead-overdrive.niklas-heer.workers.dev",
+    "overhead-overdrive.nheer.io",
+  ]) {
+    const invite = `https://${host}/#room=${code}`;
+    await input.fill(invite);
+    assert.equal(await input.inputValue(), invite);
+  }
   await guest.getByRole("button", { name: "JOIN", exact: true }).click();
   await guest
     .locator("#online-players")
