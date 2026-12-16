@@ -2,7 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 import { createOnlineHandler } from "../server/online.ts";
 import { LocalStore, type Entries, type Entry } from "../server/store.ts";
 
-interface Env {
+import { type CounterBindings, recordEvent } from "./metrics.ts";
+
+interface Env extends CounterBindings {
   CLUB: DurableObjectNamespace<Club>;
   ONLINE_ORIGIN: string;
 }
@@ -113,6 +115,7 @@ export class Club extends DurableObject<Env> {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/_events/")) return recordEvent(request, env);
     if (url.pathname !== "/api/online")
       return new Response(null, { status: 404 });
     if (

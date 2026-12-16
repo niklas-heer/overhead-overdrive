@@ -16,7 +16,7 @@
     "test:security": "node scripts/security-smoke.mjs",
     "format": "prettier --write src scripts index.html vite.config.ts",
     "test:worker": "npm run build && node scripts/worker-smoke.mjs",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "npm run build && node scripts/counters.mjs && wrangler deploy -c .wrangler/production.json"
   },
   "dependencies": {
     "three": "^0.180.0"

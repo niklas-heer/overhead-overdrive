@@ -5,11 +5,14 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "ratelimits": [
+    { "name": "EVENT_LIMIT", "namespace_id": "91612026", "simple": { "limit": 120, "period": 60 } }
+  ],
   "preview_urls": false,
   "vars": { "ONLINE_ORIGIN": "https://overhead-overdrive.niklas-heer.workers.dev" },
   "assets": {
     "directory": "./dist",
-    "run_worker_first": ["/api/online"],
+    "run_worker_first": ["/api/online", "/_events/*"],
     "not_found_handling": "404-page"
   },
   "durable_objects": {

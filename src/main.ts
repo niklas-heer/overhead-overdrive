@@ -1,3 +1,4 @@
+import { count, countVisiblePage } from "./metrics";
 import * as THREE from "three";
 import { buildWorld, createProjector, tracks, type Track } from "./world";
 import {
@@ -523,7 +524,7 @@ function showTab(tab: string) {
     );
   clearControls();
 }
-function startRace(tour = false) {
+function startRace(tour = false, online?: "club-race" | "time-trial") {
   if (onlineKind) stopOnline();
   if (currentRoom) void leaveRoom();
   hidden("online", true);
@@ -539,6 +540,7 @@ function startRace(tour = false) {
   recoverPenalty = 0;
   countdownTime = 3.6;
   mode = tour ? "tour" : "countdown";
+  count(online ?? (tour ? "free-drive" : "race"));
   for (const id of ["menu", "garage", "school", "header", "footer", "overlay"])
     hidden(id, true);
   hidden("hud", false);
@@ -609,6 +611,7 @@ function recover(racer: Racer) {
   }
 }
 function finish() {
+  count("finish");
   mode = "finish";
   riderFeedback.clear();
   audio.bell();
@@ -1242,6 +1245,7 @@ $("item-slot").onclick = () => {
   }
   if (mode === "race" || mode === "tour") items.use(0);
 };
+countVisiblePage();
 $("start").onclick = () => startRace();
 $("tour").onclick = () => startRace(true);
 $("export-model").onclick = async () => {
@@ -1695,7 +1699,7 @@ async function launchTrial(ghost?: Ghost) {
     );
   selected = tracks.find((t) => t.id === track)!;
   setupIndex = setup;
-  startRace();
+  startRace(false, "time-trial");
   onlineKind = "trial";
   onlineFinishing = false;
   trialChallenge = challenge.challenge;
@@ -1917,6 +1921,7 @@ function renderOnlineStandings() {
 async function finishOnline(completed = true) {
   if (onlineFinishing) return;
   onlineFinishing = true;
+  if (completed) count("finish");
   mode = "finish";
   clearControls();
   audio.bell();
@@ -2027,7 +2032,7 @@ function receiveRoom(room: Room) {
     currentRoom = null;
     selected = tracks.find((t) => t.id === room.track)!;
     setupIndex = room.setup;
-    startRace();
+    startRace(false, "club-race");
     currentRoom = savedRoom;
     onlineKind = "room";
     onlineFinishing = false;

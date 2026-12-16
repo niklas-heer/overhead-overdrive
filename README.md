@@ -36,18 +36,26 @@ Automated checks cover WebKit and Chromium with iPhone and iPad touch viewports 
 
 [Play Overhead Overdrive](https://overhead-overdrive.niklas-heer.workers.dev/).
 
-Cloudflare serves the Vite build directly. Only `/api/online` runs the Worker. One SQLite-backed Durable Object stores rooms, race passes, leaderboard entries and ghosts. Offline racing works without the API.
+Cloudflare serves the Vite build directly. The Worker handles `/api/online` and `/_events/*`. One SQLite-backed Durable Object stores rooms, race passes, leaderboard entries and ghosts. Offline racing works without the API.
 
 ```sh
 npm ci
 npm test
 npm run test:worker
-npm run deploy
+COUNTER_SERVICE=off npm run deploy  # standalone deployment
 ```
 
 Sign in with `npx wrangler login` before deploying. For a new Worker, set `ONLINE_ORIGIN` in `wrangler.jsonc` to the exact HTTPS origin without a trailing slash. Supply `ONLINE_SESSION_SECRET` as a Worker secret with at least 32 random bytes. For the first upload, use `npm run build` and `npx wrangler deploy --secrets-file /path/outside/repo/secrets.json` with that single key in the JSON file. Remove the temporary file afterward. Later deployments keep the secret. Never put secrets in `VITE_*` variables.
 
 `npm run test:worker` uses temporary local SQLite storage. It checks the built assets, security headers, session validation and a multiplayer room across a Worker restart. See [SECURITY.md](SECURITY.md) for additional checks.
+
+### Website activity
+
+The hosted game counts visible page loads, solo races, free drives, time trials, club races and finishes. A timeout does not count as a finish. Each page reports an action at most once, even after a restart. Multiple players can report the same race.
+
+The browser skips automation, Do Not Track and Global Privacy Control. It sends an empty request with an action name. The Worker checks the origin and limits bursts. Only the action name reaches the private counter. No player names, room codes, times, inputs or cookies go with it. Racing works if counting fails.
+
+Deploy the receiver with its `OverdriveMetrics` entrypoint first. Set `COUNTER_SERVICE` to its Worker name and run `npm run deploy`. The command writes an ignored binding configuration in `.wrangler`. Use `off` to deploy without the binding. Only the production origin in `src/site-events.ts` reports actions.
 
 ### Moving from Vercel
 
