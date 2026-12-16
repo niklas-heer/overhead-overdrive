@@ -32,21 +32,28 @@ Tilt requires HTTPS on iPhone and iPad. Use the deployed HTTPS game or an HTTPS 
 
 Automated checks cover WebKit and Chromium with iPhone and iPad touch viewports and simulated sensor readings. Physical iPhone/iPad sensor feel, Safari browser chrome and sustained performance still need a device check.
 
-## Deploy to Vercel
+## Deploy to Cloudflare
 
-Live game: [overhead-overdrive.vercel.app](https://overhead-overdrive.vercel.app).
+[Play Overhead Overdrive](https://overhead-overdrive.niklas-heer.workers.dev/).
 
-See [SECURITY.md](SECURITY.md) for response headers, security checks and server-side validation of online competition.
-
-The project uses Vercel's Vite preset, `npm run build`, and the `dist` output directory (configured in `vercel.json`). Offline racing needs no backend. Before deploying online competition, configure the database and server secrets described below.
+Cloudflare serves the Vite build directly. Only `/api/online` runs the Worker. One SQLite-backed Durable Object stores rooms, race passes, leaderboard entries and ghosts. Offline racing works without the API.
 
 ```sh
-npx vercel@latest login
-npx vercel@latest link --project overhead-overdrive --scope niklas-heers-projects
-npx vercel@latest deploy --prod
+npm ci
+npm test
+npm run test:worker
+npm run deploy
 ```
 
-Omit `--prod` for a preview deployment. CLI deployments include the current local source, including uncommitted changes. The linked GitHub repository also deploys pushed changes; commit local work before relying on Git deployments. Local Vercel credentials and project metadata are gitignored. Reference documents and ready-exported GLB files are excluded from deployment; the game generates its downloadable school models in the browser.
+Sign in with `npx wrangler login` before deploying. For a new Worker, set `ONLINE_ORIGIN` in `wrangler.jsonc` to the exact HTTPS origin without a trailing slash. Supply `ONLINE_SESSION_SECRET` as a Worker secret with at least 32 random bytes. For the first upload, use `npm run build` and `npx wrangler deploy --secrets-file /path/outside/repo/secrets.json` with that single key in the JSON file. Remove the temporary file afterward. Later deployments keep the secret. Never put secrets in `VITE_*` variables.
+
+`npm run test:worker` uses temporary local SQLite storage. It checks the built assets, security headers, session validation and a multiplayer room across a Worker restart. See [SECURITY.md](SECURITY.md) for additional checks.
+
+### Moving from Vercel
+
+The old address redirects to Cloudflare. [Open the old offline game](https://overhead-overdrive.vercel.app/?legacy=1) in the original browser to see local best times and settings. Browser storage and cookies stay on their original domain. The old online database was unavailable at migration, so the new boards start empty.
+
+To roll back a Worker release, use `npx wrangler rollback` with a version compatible with the current database. A code rollback leaves SQLite data in place. The Vercel build remains available for offline play. Removing its redirect restores the original address, but online competition there would need a working Redis database.
 
 ## What is playable
 
@@ -57,9 +64,7 @@ Omit `--prod` for a preview deployment. CLI deployments include the current loca
 
 Run `npm run dev:online` in a second terminal alongside `npm run dev`. Vite proxies `/api/online` to the local API on port 5174. This development server uses temporary in-memory records and rooms, which disappear when restarted. It never substitutes memory storage in production.
 
-For production, connect an **Upstash Redis Free** database to the Vercel project (region `fra1`, `autoUpgrade=false`, `prodPack=false`, eviction disabled). Marketplace terms require the account owner's acceptance. The server accepts `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`, or the integration's `KV_REST_API_URL` / `KV_REST_API_TOKEN` names. Add `ONLINE_SESSION_SECRET` as a Vercel Secret with at least 32 random bytes. The canonical origin defaults to `https://overhead-overdrive.vercel.app`; set `ONLINE_ORIGIN` when using another production domain. These are server variables, never `VITE_*` variables.
-
-The free launch limits are four simultaneous rooms, ten-minute room lifetime, three-minute races, and 30,000 uncached online API requests per UTC calendar month. Provider quotas also apply; this is a small friends-and-family release, not a promise of unlimited free multiplayer. If online service is unavailable, offline play remains available. Database auto-upgrade must stay disabled to preserve the free-plan constraint.
+The club allows four simultaneous rooms, ten-minute room lifetimes, three-minute races and 30,000 uncached API requests per UTC calendar month. Cloudflare usage limits also apply.
 
 ```sh
 npm test

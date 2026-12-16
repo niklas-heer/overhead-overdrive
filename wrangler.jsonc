@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "overhead-overdrive",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "ONLINE_ORIGIN": "https://overhead-overdrive.niklas-heer.workers.dev" },
+  "assets": {
+    "directory": "./dist",
+    "run_worker_first": ["/api/online"],
+    "not_found_handling": "404-page"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "CLUB", "class_name": "Club" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Club"] }]
+}

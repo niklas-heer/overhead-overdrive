@@ -154,10 +154,19 @@ export class RedisStore implements Store {
   }
 }
 
-/** Isolated test/dev implementation. Production always uses durable Redis. */
-export class MemoryStore implements Store {
-  private values = new Map<string, { value: unknown; until: number }>();
-  constructor(private now = () => Date.now()) {}
+export type Entry = { value: unknown; until: number };
+export interface Entries {
+  get(key: string): Entry | undefined;
+  set(key: string, entry: Entry): void;
+  delete(key: string): void;
+}
+
+// Each operation runs without yielding, either in one Durable Object or in local tests.
+export class LocalStore implements Store {
+  constructor(
+    private values: Entries,
+    private now = () => Date.now(),
+  ) {}
   async get<T>(key: string): Promise<T | null> {
     const found = this.values.get(key);
     if (!found || found.until <= this.now()) {
@@ -186,7 +195,6 @@ export class MemoryStore implements Store {
     for (const key of keys) this.values.delete(key);
   }
   async limit(limits: Limit[]) {
-    // No await between reads/writes: this operation is atomic within the test process.
     for (const limit of limits) {
       const old = this.values.get(limit.key);
       const current =
@@ -219,6 +227,13 @@ export class MemoryStore implements Store {
   async unlock(key: string, token: string) {
     if (this.values.get("lock:" + key)?.value === token)
       this.values.delete("lock:" + key);
+  }
+}
+
+/** Isolated test/dev implementation. Never selected by a production entry point. */
+export class MemoryStore extends LocalStore {
+  constructor(now?: () => number) {
+    super(new Map(), now);
   }
 }
 

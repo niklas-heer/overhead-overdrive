@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { OnlineRequest } from "./security.ts";
+
 import {
   advanceOnlineRace,
   createOnlineRace,
@@ -17,6 +18,12 @@ import {
   sessionCookie,
 } from "./security.ts";
 import { locked, RedisStore, type Store } from "./store.ts";
+
+interface OnlineResponse {
+  statusCode: number;
+  setHeader(key: string, value: string): void;
+  end(value: string): void;
+}
 
 type Race = ReturnType<typeof createOnlineRace>;
 type Player = {
@@ -122,7 +129,7 @@ export function createOnlineHandler(
   // Short-lived instance caches reduce public read cost and repeated quota rejection.
   const cache = new Map<string, { value: unknown; until: number }>();
   let budgetBlockedUntil = 0;
-  return async function handler(req: IncomingMessage, res: ServerResponse) {
+  return async function handler(req: OnlineRequest, res: OnlineResponse) {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -622,13 +629,13 @@ export function createOnlineHandler(
 }
 
 async function budget(
-  req: IncomingMessage,
+  req: OnlineRequest,
   store: Store,
   now: number,
   action: string,
   playerId?: string,
 ) {
-  // On Vercel this header is platform-derived. Locally use the socket address.
+  // Workers supplies the edge address through the adapter. Node uses the socket.
   const address = process.env.VERCEL
     ? String(
         req.headers["x-vercel-forwarded-for"] ||

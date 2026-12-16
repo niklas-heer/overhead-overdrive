@@ -5,3 +5,6 @@ playwright-report/
 .DS_Store
 .vercel/
 .env*
+.wrangler/
+.dev.vars*
+.cloudflare/

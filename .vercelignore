@@ -5,3 +5,6 @@ playwright-report/
 .env*
 .git/
 .github/
+.dev.vars*
+.wrangler/
+.cloudflare/

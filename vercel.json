@@ -5,6 +5,14 @@
   "outputDirectory": "dist",
   "regions": ["fra1"],
   "functions": { "api/online.ts": { "maxDuration": 10 } },
+  "redirects": [
+    {
+      "source": "/",
+      "missing": [{ "type": "query", "key": "legacy" }],
+      "destination": "https://overhead-overdrive.niklas-heer.workers.dev/",
+      "permanent": false
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

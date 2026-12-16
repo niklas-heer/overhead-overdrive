@@ -1,5 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import type { IncomingHttpHeaders } from "node:http";
+
+export interface OnlineRequest extends AsyncIterable<Uint8Array | string> {
+  method?: string;
+  url?: string;
+  headers: IncomingHttpHeaders;
+  rawHeaders: string[];
+  socket: { remoteAddress?: string };
+  body?: unknown;
+}
 
 export class HttpError extends Error {
   constructor(
@@ -51,7 +60,7 @@ function cookieName(): string {
 }
 
 /** Reject duplicate security headers rather than relying on Node's coalescing. */
-function header(req: IncomingMessage, name: string): string | undefined {
+function header(req: OnlineRequest, name: string): string | undefined {
   const matches = (req.rawHeaders ?? [])
     .filter((_, i) => i % 2 === 0)
     .filter((key) => key.toLowerCase() === name).length;
@@ -61,7 +70,7 @@ function header(req: IncomingMessage, name: string): string | undefined {
   return value;
 }
 
-export function checkOrigin(req: IncomingMessage): void {
+export function checkOrigin(req: OnlineRequest): void {
   const configured = process.env.ONLINE_ORIGIN ?? DEFAULT_ORIGIN;
   let expected: string;
   try {
@@ -150,7 +159,7 @@ export function sessionCookie(session: Session): string {
   return `${cookieName()}=${token}; Path=/; HttpOnly${secure}; SameSite=Strict; Max-Age=${Math.max(0, session.expires - Math.floor(Date.now() / 1000))}; Expires=${new Date(session.expires * 1000).toUTCString()}`;
 }
 
-export function readSession(req: IncomingMessage): Session | null {
+export function readSession(req: OnlineRequest): Session | null {
   secret();
   const raw = header(req, "cookie");
   if (!raw) return null;
@@ -181,7 +190,7 @@ export function csrfToken(session: Session): string {
   return signature(`csrf.v1.${session.id}.${session.expires}`);
 }
 
-export function requireSession(req: IncomingMessage): Session {
+export function requireSession(req: OnlineRequest): Session {
   checkOrigin(req);
   const session = readSession(req);
   if (!session)
@@ -213,7 +222,7 @@ function checkJson(value: unknown, depth = 0): void {
 }
 
 export async function readJson(
-  req: IncomingMessage,
+  req: OnlineRequest,
 ): Promise<Record<string, unknown>> {
   if (req.method !== "POST")
     throw new HttpError(405, "Use POST for online requests.");
@@ -232,7 +241,7 @@ export async function readJson(
 
   let value: unknown;
   // Vercel may supply an already parsed body; raw Node requests use the stream.
-  const parsed = (req as IncomingMessage & { body?: unknown }).body;
+  const parsed = req.body;
   try {
     if (
       parsed !== undefined &&
