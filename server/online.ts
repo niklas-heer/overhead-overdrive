@@ -138,7 +138,7 @@ export function createOnlineHandler(
       const now = clock();
       const url = new URL(
         req.url || "/",
-        "https://overhead-overdrive.vercel.app",
+        "https://overhead-overdrive.nheer.io",
       );
       if (req.method !== "GET" && req.method !== "POST")
         throw new HttpError(405, "Method not allowed.");

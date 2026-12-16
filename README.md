@@ -34,9 +34,9 @@ Automated checks cover WebKit and Chromium with iPhone and iPad touch viewports 
 
 ## Deploy to Cloudflare
 
-[Play Overhead Overdrive](https://overhead-overdrive.niklas-heer.workers.dev/).
+[Play Overhead Overdrive](https://overhead-overdrive.nheer.io/).
 
-Cloudflare serves the Vite build directly. The Worker handles `/api/online` and `/_events/*`. One SQLite-backed Durable Object stores rooms, race passes, leaderboard entries and ghosts. Offline racing works without the API.
+Cloudflare serves the Vite build directly from the `overhead-overdrive` Worker on `https://overhead-overdrive.nheer.io` via a custom domain route in `wrangler.jsonc`. The old `https://overhead-overdrive.niklas-heer.workers.dev` host stays live during the domain transition. The Worker handles `/api/online` and `/_events/*`. One SQLite-backed Durable Object stores rooms, race passes, leaderboard entries and ghosts. Offline racing works without the API.
 
 ```sh
 npm ci
@@ -45,9 +45,9 @@ npm run test:worker
 COUNTER_SERVICE=off npm run deploy  # standalone deployment
 ```
 
-Sign in with `npx wrangler login` before deploying. For a new Worker, set `ONLINE_ORIGIN` in `wrangler.jsonc` to the exact HTTPS origin without a trailing slash. Supply `ONLINE_SESSION_SECRET` as a Worker secret with at least 32 random bytes. For the first upload, use `npm run build` and `npx wrangler deploy --secrets-file /path/outside/repo/secrets.json` with that single key in the JSON file. Remove the temporary file afterward. Later deployments keep the secret. Never put secrets in `VITE_*` variables.
+Sign in with `npx wrangler login` before deploying. For a new Worker, set `ONLINE_ORIGIN` in `wrangler.jsonc` to the exact canonical HTTPS origin without a trailing slash. Use `ONLINE_EXTRA_ORIGINS` only when the same Worker must keep extra exact HTTPS origins active (comma-separated, without trailing slashes), such as a legacy `workers.dev` address. Supply `ONLINE_SESSION_SECRET` as a Worker secret with at least 32 random bytes. For the first upload, use `npm run build` and `npx wrangler deploy --secrets-file /path/outside/repo/secrets.json` with that single key in the JSON file. Remove the temporary file afterward. Later deployments keep the secret. Never put secrets in `VITE_*` variables.
 
-`npm run test:worker` uses temporary local SQLite storage. It checks the built assets, security headers, session validation and a multiplayer room across a Worker restart. See [SECURITY.md](SECURITY.md) for additional checks.
+`npm run test:worker` uses temporary local SQLite storage. It checks the built assets, security headers, session validation, primary and compatibility origins, and a multiplayer room across a Worker restart. See [SECURITY.md](SECURITY.md) for additional checks.
 
 ### Website activity
 
@@ -55,11 +55,19 @@ The hosted game counts visible page loads, solo races, free drives, time trials,
 
 The browser skips automation, Do Not Track and Global Privacy Control. It sends an empty request with an action name. The Worker checks the origin and limits bursts. Only the action name reaches the private counter. No player names, room codes, times, inputs or cookies go with it. Racing works if counting fails.
 
-Deploy the receiver with its `OverdriveMetrics` entrypoint first. Set `COUNTER_SERVICE` to its Worker name and run `npm run deploy`. The command writes an ignored binding configuration in `.wrangler`. Use `off` to deploy without the binding. Only the production origin in `src/site-events.ts` reports actions.
+Deploy the receiver with its `OverdriveMetrics` entrypoint first. Set `COUNTER_SERVICE` to its Worker name and run `npm run deploy`. The command writes an ignored binding configuration in `.wrangler`. Use `off` to deploy without the binding. Only the production origins in `src/site-events.ts` report actions.
+
+### Custom domain transition
+
+Use [overhead-overdrive.nheer.io](https://overhead-overdrive.nheer.io/) for new games. Both addresses use the same Worker and SQLite database. Players can share records, ghosts and rooms across the two addresses.
+
+Return to [the original Cloudflare address](https://overhead-overdrive.niklas-heer.workers.dev/) in the same browser for existing offline bests, crew choices and club sessions. Each address has its own browser storage and session cookies. Keep both addresses enabled so old invitations and saves still work.
+
+To roll back, restore the previous Worker version and point new links back to the original address. Keep the `CLUB` binding and its data.
 
 ### Moving from Vercel
 
-The old address redirects to Cloudflare. [Open the old offline game](https://overhead-overdrive.vercel.app/?legacy=1) in the original browser to see local best times and settings. Browser storage and cookies stay on their original domain. The old online database was unavailable at migration, so the new boards start empty.
+The [Vercel configuration](vercel.json) redirects new visits to Cloudflare. [Open the old offline game](https://overhead-overdrive.vercel.app/?legacy=1) in the original browser to see local best times and settings. Browser storage and cookies stay on their original domain. The old online database was unavailable at migration, so the new boards start empty.
 
 To roll back a Worker release, use `npx wrangler rollback` with a version compatible with the current database. A code rollback leaves SQLite data in place. The Vercel build remains available for offline play. Removing its redirect restores the original address, but online competition there would need a working Redis database.
 

@@ -21,7 +21,7 @@ import {
 } from "../src/online-race";
 import { createRivalBrain, driveRival } from "../src/rivals";
 
-const ORIGIN = "https://overhead-overdrive.vercel.app";
+const ORIGIN = "https://overhead-overdrive.nheer.io";
 type Identity = { id: string; csrf: string; cookie: string };
 type StoredRoom = {
   inputs: Record<string, number>;
@@ -76,6 +76,7 @@ beforeEach(() => {
     "a-private-test-secret-of-at-least-32-bytes",
   );
   vi.stubEnv("ONLINE_ORIGIN", ORIGIN);
+  vi.stubEnv("ONLINE_EXTRA_ORIGINS", "");
   vi.stubEnv("ONLINE_DEV_ORIGIN", "");
   vi.stubEnv("VERCEL", "");
   now = Date.now();

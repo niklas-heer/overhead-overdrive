@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { recordEvent, type CounterBindings } from "./metrics.ts";
-import { siteOrigin, siteEvents } from "../src/site-events.ts";
+import { siteOrigin, siteOrigins, siteEvents } from "../src/site-events.ts";
 
 test("the private counter only gets approved action names from this game", async () => {
   const calls: unknown[] = [];
@@ -24,12 +24,13 @@ test("the private counter only gets approved action names from this game", async
     extra: Record<string, string> = {},
     body?: string,
     bindings: CounterBindings = env,
+    origin: string = siteOrigin,
   ) {
     return recordEvent(
-      new Request(`${siteOrigin}/_events/${event}`, {
+      new Request(`${origin}/_events/${event}`, {
         method: "POST",
         headers: {
-          Origin: siteOrigin,
+          Origin: origin,
           "Sec-Fetch-Site": "same-origin",
           "X-Site-Event": "1",
           ...extra,
@@ -39,7 +40,11 @@ test("the private counter only gets approved action names from this game", async
       bindings,
     );
   }
+  const compatOrigin = siteOrigins[1];
   for (const event of siteEvents) expect((await send(event)).status).toBe(204);
+  expect((await send("view", {}, undefined, env, compatOrigin)).status).toBe(
+    204,
+  );
   expect((await send("practice")).status).toBe(404);
   expect((await send("view?name=Alice")).status).toBe(404);
   expect(
@@ -51,6 +56,9 @@ test("the private counter only gets approved action names from this game", async
   await send("view", { "User-Agent": "crawler" });
   await send("view", { "Sec-Fetch-Site": "cross-site" });
   await send("view", { Origin: "https://another.example" });
+  await send("view", { Origin: compatOrigin });
+  await send("view", { Origin: siteOrigin }, undefined, env, compatOrigin);
+  await send("view", {}, undefined, env, "https://another.example");
   await send("view", { "X-Site-Event": "0" });
   expect((await send("view", {}, undefined, {})).status).toBe(503);
   expect(
@@ -77,6 +85,6 @@ test("the private counter only gets approved action names from this game", async
       })
     ).status,
   ).toBe(503);
-  expect(calls).toEqual(siteEvents.map((event) => [event]));
-  expect(keys).toEqual([...siteEvents, "view"]);
+  expect(calls).toEqual([...siteEvents.map((event) => [event]), ["view"]]);
+  expect(keys).toEqual([...siteEvents, "view", "view"]);
 });

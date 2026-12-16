@@ -16,15 +16,15 @@ Verification:
 npm audit
 npm test
 npm run build
-GAME_URL=https://overhead-overdrive.niklas-heer.workers.dev npm run test:security
-GAME_URL=https://overhead-overdrive.niklas-heer.workers.dev npm run test:browser
+GAME_URL=https://overhead-overdrive.nheer.io npm run test:security
+GAME_URL=https://overhead-overdrive.nheer.io npm run test:browser
 ```
 
 The security smoke test checks actual response headers, private-file 404s, malformed local preferences, normal model export, and browser enforcement against harmless injected-script and off-origin request probes. It is a regression check, not a penetration-test certification. Repeat dependency audits when changing dependencies and before releases.
 
 ## Online controls and limits
 
-- Anonymous identities use HMAC-signed, 30-day HttpOnly/Secure/SameSite=Strict cookies. Mutations require an exact approved Origin and a session-bound CSRF token. The API never accepts a client-supplied player identity. Clearing cookies loses this anonymous identity; nicknames are public display names, not unique verified accounts.
+- Anonymous identities use HMAC-signed, 30-day HttpOnly/Secure/SameSite=Strict cookies. Mutations require an exact approved Origin and a session-bound CSRF token. Even with `ONLINE_EXTRA_ORIGINS`, HTTPS requests must match their own request URL origin, blocking cross-origin calls between allowed hosts. The API never accepts a client-supplied player identity. Clearing cookies loses this anonymous identity; nicknames are public display names, not unique verified accounts.
 - Nicknames are restricted to 2–20 letters/numbers/spaces/dots/dashes/underscores. JSON bodies are limited to 256KiB with depth/type/prototype-key checks. Unexpected actions, invalid masks, invalid track/setup IDs and unauthorized room actions are rejected.
 - The server creates a single-use ten-minute race pass tied to player, course, setup and physics version. Submitted RLE controls contain at most 21,600 fixed 120Hz ticks. The server re-simulates from its own starting grid, requires three sequential laps and calculates penalties and finish time. Two global leased verification slots bound concurrent replay work. A player-bound ten-minute receipt lets the client recover a successful save after a lost response without adding another record. No client-reported time, position or hit is trusted. This verifies a physically valid run, not that a human rather than a bot drove it.
 - Multiplayer uses short HTTP updates with client prediction, not WebSocket connections. Short-lived leases in SQLite serialize room changes; input sequence numbers reject stale controls, and only elapsed server time advances the race. Input stops after one second without updates. Races end after three minutes or a catch-up gap above five seconds; rooms expire after ten minutes. Membership is checked on every update; only the host can start/rematch. Invitation codes contain 96 random bits and authorize joining an unstarted room, not controlling another player.

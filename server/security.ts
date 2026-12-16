@@ -29,7 +29,7 @@ export interface Session {
 
 const SESSION_SECONDS = 30 * 24 * 60 * 60;
 export const MAX_JSON_BYTES = 256 * 1024;
-const DEFAULT_ORIGIN = "https://overhead-overdrive.vercel.app";
+const DEFAULT_ORIGIN = "https://overhead-overdrive.nheer.io";
 
 function secret(): string {
   const value = process.env.ONLINE_SESSION_SECRET;
@@ -70,20 +70,37 @@ function header(req: OnlineRequest, name: string): string | undefined {
   return value;
 }
 
-export function checkOrigin(req: OnlineRequest): void {
-  const configured = process.env.ONLINE_ORIGIN ?? DEFAULT_ORIGIN;
-  let expected: string;
+function parseHttpsOrigin(value: string): string {
   try {
-    const url = new URL(configured);
-    if (url.origin !== configured || url.protocol !== "https:")
-      throw new Error();
-    expected = url.origin;
+    const url = new URL(value);
+    if (url.origin !== value || url.protocol !== "https:") throw new Error();
+    return url.origin;
   } catch {
     throw new HttpError(503, "Online play is not configured.");
   }
+}
+
+export function configuredOrigins(
+  primaryInput = process.env.ONLINE_ORIGIN ?? DEFAULT_ORIGIN,
+  extraInput = process.env.ONLINE_EXTRA_ORIGINS ?? "",
+): { primary: string; allowed: Set<string> } {
+  const primary = parseHttpsOrigin(primaryInput);
+  const allowed = new Set<string>([primary]);
+  if (extraInput.trim() !== "") {
+    for (const raw of extraInput.split(",")) {
+      const value = raw.trim();
+      if (!value) throw new HttpError(503, "Online play is not configured.");
+      allowed.add(parseHttpsOrigin(value));
+    }
+  }
+  return { primary, allowed };
+}
+
+export function checkOrigin(req: OnlineRequest): void {
+  const { allowed } = configuredOrigins();
   const origin = header(req, "origin");
   const dev = devOrigin();
-  if (!origin || (origin !== expected && origin !== dev))
+  if (!origin || (!allowed.has(origin) && origin !== dev))
     throw new HttpError(403, "This request must come from the game.");
 }
 

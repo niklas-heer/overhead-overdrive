@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { createOnlineHandler } from "../server/online.ts";
+import { configuredOrigins } from "../server/security.ts";
 import { LocalStore, type Entries, type Entry } from "../server/store.ts";
 
 import { type CounterBindings, recordEvent } from "./metrics.ts";
@@ -7,6 +8,7 @@ import { type CounterBindings, recordEvent } from "./metrics.ts";
 interface Env extends CounterBindings {
   CLUB: DurableObjectNamespace<Club>;
   ONLINE_ORIGIN: string;
+  ONLINE_EXTRA_ORIGINS?: string;
 }
 
 class SqlEntries implements Entries {
@@ -118,15 +120,26 @@ export default {
     if (url.pathname.startsWith("/_events/")) return recordEvent(request, env);
     if (url.pathname !== "/api/online")
       return new Response(null, { status: 404 });
+    let origins;
+    try {
+      origins = configuredOrigins(env.ONLINE_ORIGIN, env.ONLINE_EXTRA_ORIGINS);
+    } catch {
+      return new Response(null, { status: 503 });
+    }
     if (
       url.protocol === "http:" &&
       !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    ) {
+      const upgraded = "https://" + url.host;
+      const target = origins.allowed.has(upgraded) ? upgraded : origins.primary;
+      return Response.redirect(target + url.pathname + url.search, 308);
+    }
+    const origin = request.headers.get("origin");
+    if (
+      url.protocol === "https:" &&
+      (!origins.allowed.has(url.origin) ||
+        (origin !== null && origin !== url.origin))
     )
-      return Response.redirect(
-        env.ONLINE_ORIGIN + url.pathname + url.search,
-        308,
-      );
-    if (url.protocol === "https:" && url.origin !== env.ONLINE_ORIGIN)
       return new Response(null, { status: 403 });
     return env.CLUB.getByName("club").fetch(request);
   },

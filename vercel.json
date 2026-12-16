@@ -9,7 +9,7 @@
     {
       "source": "/",
       "missing": [{ "type": "query", "key": "legacy" }],
-      "destination": "https://overhead-overdrive.niklas-heer.workers.dev/",
+      "destination": "https://overhead-overdrive.nheer.io/",
       "permanent": false
     }
   ],

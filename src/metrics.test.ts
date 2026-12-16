@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { count, countVisiblePage } from "./metrics.ts";
-import { siteOrigin } from "./site-events.ts";
+import { siteOrigin, siteOrigins } from "./site-events.ts";
 
 test("only visible pages count, once per action and without credentials or a payload", async () => {
   const page = Object.assign(new EventTarget(), { visibilityState: "hidden" });
@@ -44,10 +44,14 @@ test("only visible pages count, once per action and without credentials or a pay
     expect(calls).toHaveLength(1);
     count("race");
     count("race");
+    mocks.location.origin = siteOrigins[1];
+    count("finish");
+    count("finish");
     await Promise.resolve();
     expect(calls.map((c) => c.path)).toEqual([
       "/_events/view",
       "/_events/race",
+      "/_events/finish",
     ]);
     for (const { options } of calls) {
       expect(options).toMatchObject({

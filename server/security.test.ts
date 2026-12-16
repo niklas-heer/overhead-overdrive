@@ -14,7 +14,7 @@ import {
   validateName,
 } from "./security";
 
-const origin = "https://overhead-overdrive.vercel.app";
+const origin = "https://overhead-overdrive.nheer.io";
 function request(
   body = "{}",
   headers: Record<string, string> = {},
@@ -42,6 +42,7 @@ beforeEach(() => {
     "a-private-test-secret-of-at-least-32-bytes",
   );
   vi.stubEnv("ONLINE_ORIGIN", origin);
+  vi.stubEnv("ONLINE_EXTRA_ORIGINS", "");
   vi.stubEnv("ONLINE_DEV_ORIGIN", "");
   vi.stubEnv("NODE_ENV", "test");
 });
@@ -197,6 +198,31 @@ describe("origin boundary and names", () => {
     expect(() => checkOrigin(request())).toThrowError(
       expect.objectContaining({ status: 503 }),
     );
+    vi.stubEnv("ONLINE_DEV_ORIGIN", "");
+    vi.stubEnv(
+      "ONLINE_EXTRA_ORIGINS",
+      "https://overhead-overdrive.niklas-heer.workers.dev",
+    );
+    expect(() =>
+      checkOrigin(
+        request("{}", {
+          origin: "https://overhead-overdrive.niklas-heer.workers.dev",
+        }),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      checkOrigin(request("{}", { origin: "https://evil.example" })),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    for (const invalid of [
+      "https://example.com/path",
+      "http://overhead-overdrive.niklas-heer.workers.dev",
+      "https://overhead-overdrive.niklas-heer.workers.dev,",
+    ]) {
+      vi.stubEnv("ONLINE_EXTRA_ORIGINS", invalid);
+      expect(() => checkOrigin(request())).toThrowError(
+        expect.objectContaining({ status: 503 }),
+      );
+    }
   });
 
   it("normalizes readable names while rejecting markup, invisible characters and excess length", () => {

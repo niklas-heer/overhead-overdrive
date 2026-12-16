@@ -1,4 +1,4 @@
-import { siteEvents, siteOrigin } from "../src/site-events.ts";
+import { isSiteOrigin, siteEvents } from "../src/site-events.ts";
 
 export interface CounterBindings {
   COUNTERS?: { record(event: string): Promise<boolean> };
@@ -20,8 +20,8 @@ export async function recordEvent(
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
   const headers = req.headers;
   if (
-    url.origin !== siteOrigin ||
-    headers.get("Origin") !== siteOrigin ||
+    !isSiteOrigin(url.origin) ||
+    headers.get("Origin") !== url.origin ||
     headers.get("Sec-Fetch-Site") !== "same-origin" ||
     headers.get("X-Site-Event") !== "1" ||
     headers.get("DNT") === "1" ||

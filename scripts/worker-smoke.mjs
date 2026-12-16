@@ -14,6 +14,7 @@ const { port } = socket.address();
 socket.close();
 const base = "http://127.0.0.1:" + port;
 const origin = "https://racing.example";
+const compatOrigin = "https://legacy-racing.example";
 const state = await mkdtemp(join(tmpdir(), "club-test-"));
 let dev;
 async function start() {
@@ -31,8 +32,11 @@ async function start() {
       String(port),
       "--inspector-port",
       "0",
+      "--infer-origin-from-routes=false",
       "--var",
       "ONLINE_ORIGIN:" + origin,
+      "--var",
+      "ONLINE_EXTRA_ORIGINS:" + compatOrigin,
       "--var",
       "ONLINE_SESSION_SECRET:local-test-key-never-use-in-production",
       "--show-interactive-dev-session=false",
@@ -101,7 +105,12 @@ try {
   await post({ action: "session" }, {}, 403, "https://other.example");
   await post({ action: "session", name: "x".repeat(262144) }, {}, 413);
   const host = await post({ action: "session", name: "Host" });
-  const guest = await post({ action: "session", name: "Guest" });
+  const guest = await post(
+    { action: "session", name: "Guest" },
+    {},
+    200,
+    compatOrigin,
+  );
   const create = { action: "create", track: "atrium", setup: 0 };
   await post(create, { cookie: host.cookie }, 403);
   const {
@@ -109,20 +118,26 @@ try {
   } = await post(create, host);
   await stop();
   await start();
-  const { room } = await post({ action: "join", code }, guest);
+  const { room } = await post(
+    { action: "join", code },
+    guest,
+    200,
+    compatOrigin,
+  );
   assert.deepEqual(
     room.players.map((p) => p.name),
     ["Host", "Guest"],
   );
-  await post({ action: "start", code }, guest, 403);
+  await post({ action: "start", code }, guest, 403, compatOrigin);
   assert.equal(
     (await post({ action: "start", code }, host)).room.status,
     "countdown",
   );
-  for (const who of [host, guest]) await post({ action: "leave", code }, who);
-  await post({ action: "join", code }, guest, 404);
+  await post({ action: "leave", code }, host);
+  await post({ action: "leave", code }, guest, 200, compatOrigin);
+  await post({ action: "join", code }, guest, 404, compatOrigin);
   console.log(
-    "PASS: Worker assets, sessions, request limits, multiplayer and SQLite restart.",
+    "PASS: Worker assets, sessions, request limits, compatibility origin, multiplayer and SQLite restart.",
   );
 } finally {
   await stop();

@@ -1,10 +1,10 @@
-import { siteOrigin, type SiteEvent } from "./site-events.ts";
+import { isSiteOrigin, type SiteEvent } from "./site-events.ts";
 
 const sent = new Set<SiteEvent>();
 
 export function count(event: SiteEvent) {
   if (
-    location.origin !== siteOrigin ||
+    !isSiteOrigin(location.origin) ||
     sent.has(event) ||
     navigator.webdriver ||
     navigator.doNotTrack === "1" ||
