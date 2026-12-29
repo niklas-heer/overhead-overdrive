@@ -62,3 +62,8 @@ export function lapStatus(laps: number, finished: boolean) {
     ? `FINISHED · ${RACE_LAPS}/${RACE_LAPS} LAPS`
     : `LAP ${Math.min(RACE_LAPS, laps + 1)}/${RACE_LAPS}`;
 }
+
+export const raceTime = (seconds: number) =>
+  `${Math.floor(seconds / 60)
+    .toString()
+    .padStart(2, "0")}:${(seconds % 60).toFixed(2).padStart(5, "0")}`;
