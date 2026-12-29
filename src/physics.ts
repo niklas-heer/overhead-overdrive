@@ -109,19 +109,26 @@ export function stepVehicle(
   }
 }
 
-function spring(
+let springVal = 0;
+let springVel = 0;
+
+function stepSpring(
   value: number,
   velocity: number,
   target: number,
   stiffness: number,
   damping: number,
   limit: number,
-): [number, number] {
+): void {
   velocity += ((target - value) * stiffness - velocity * damping) * FIXED_STEP;
   const next = value + velocity * FIXED_STEP;
-  if (Math.abs(next) > limit)
-    return [clamp(next, -limit, limit), -velocity * 0.12];
-  return [next, velocity];
+  if (Math.abs(next) > limit) {
+    springVal = clamp(next, -limit, limit);
+    springVel = -velocity * 0.12;
+  } else {
+    springVal = next;
+    springVel = velocity;
+  }
 }
 
 function integrate(
@@ -226,7 +233,7 @@ function integrate(
   const forwardAccel = ax * fx + az * fz;
   const rollTarget = clamp((lateralAccel * 0.019) / stability, -0.3, 0.3);
   const pitchTarget = clamp((-forwardAccel * 0.012) / stability, -0.22, 0.22);
-  [s.roll, d.rollVelocity] = spring(
+  stepSpring(
     s.roll,
     d.rollVelocity,
     rollTarget,
@@ -234,7 +241,9 @@ function integrate(
     10,
     0.36,
   );
-  [s.pitch, d.pitchVelocity] = spring(
+  s.roll = springVal;
+  d.rollVelocity = springVel;
+  stepSpring(
     s.pitch,
     d.pitchVelocity,
     pitchTarget,
@@ -242,7 +251,9 @@ function integrate(
     11,
     0.27,
   );
-  [s.wobble, d.wobbleVelocity] = spring(
+  s.pitch = springVal;
+  d.pitchVelocity = springVel;
+  stepSpring(
     s.wobble,
     d.wobbleVelocity,
     -s.roll * 0.7 + s.yawRate * 0.035,
@@ -250,6 +261,8 @@ function integrate(
     3.7,
     0.28,
   );
+  s.wobble = springVal;
+  d.wobbleVelocity = springVel;
 }
 
 /** Removes penetration and reflects only velocity travelling into the contact. */
@@ -326,20 +339,29 @@ export function collideAABB(
     contact(s, dx / distance, dz / distance, VEHICLE_RADIUS - distance);
   else {
     // Centre inside the solid: choose the nearest exit, including the chassis radius.
-    const exits = [s.x - minX, maxX - s.x, s.z - minZ, maxZ - s.z];
-    const nearest = exits.indexOf(Math.min(...exits));
-    const normals = [
-      [-1, 0],
-      [1, 0],
-      [0, -1],
-      [0, 1],
-    ];
-    contact(
-      s,
-      normals[nearest][0],
-      normals[nearest][1],
-      exits[nearest] + VEHICLE_RADIUS,
-    );
+    const e0 = s.x - minX,
+      e1 = maxX - s.x,
+      e2 = s.z - minZ,
+      e3 = maxZ - s.z;
+    let best = e0,
+      nx = -1,
+      nz = 0;
+    if (e1 < best) {
+      best = e1;
+      nx = 1;
+      nz = 0;
+    }
+    if (e2 < best) {
+      best = e2;
+      nx = 0;
+      nz = -1;
+    }
+    if (e3 < best) {
+      best = e3;
+      nx = 0;
+      nz = 1;
+    }
+    contact(s, nx, nz, best + VEHICLE_RADIUS);
   }
   return true;
 }

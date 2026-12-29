@@ -78,25 +78,40 @@ function circleHit(
   if (side > radius * radius || along < 0) return Infinity;
   return Math.max(0, along - Math.sqrt(Math.max(0, radius * radius - side)));
 }
+const NO_EVENTS: ItemEvent[] = Object.freeze([]) as unknown as ItemEvent[];
+
 function wallHit(x: number, z: number, dx: number, dz: number, wall: Obstacle) {
   if (wall.type === "circle")
     return circleHit(x, z, dx, dz, wall.x, wall.z, wall.radius);
   let lo = 0,
     hi = 32;
-  for (const [p, d, min, max] of [
-    [x, dx, wall.minX, wall.maxX],
-    [z, dz, wall.minZ, wall.maxZ],
-  ]) {
-    if (Math.abs(d) < 1e-8) {
-      if (p < min || p > max) return Infinity;
-    } else {
-      let a = (min - p) / d,
-        b = (max - p) / d;
-      if (a > b) [a, b] = [b, a];
-      lo = Math.max(lo, a);
-      hi = Math.min(hi, b);
-      if (lo > hi) return Infinity;
+  if (Math.abs(dx) < 1e-8) {
+    if (x < wall.minX || x > wall.maxX) return Infinity;
+  } else {
+    let a = (wall.minX - x) / dx,
+      b = (wall.maxX - x) / dx;
+    if (a > b) {
+      const t = a;
+      a = b;
+      b = t;
     }
+    if (a > lo) lo = a;
+    if (b < hi) hi = b;
+    if (lo > hi) return Infinity;
+  }
+  if (Math.abs(dz) < 1e-8) {
+    if (z < wall.minZ || z > wall.maxZ) return Infinity;
+  } else {
+    let a = (wall.minZ - z) / dz,
+      b = (wall.maxZ - z) / dz;
+    if (a > b) {
+      const t = a;
+      a = b;
+      b = t;
+    }
+    if (a > lo) lo = a;
+    if (b < hi) hi = b;
+    if (lo > hi) return Infinity;
   }
   return lo;
 }
@@ -117,20 +132,21 @@ export class ItemSystem {
     this.targets = targets.map((p) => ({ ...p, cooldown: 0 }));
   }
   step(dt: number) {
-    for (const pickup of this.pickups)
-      pickup.cooldown = Math.max(0, pickup.cooldown - dt);
-    for (const target of this.targets)
-      target.cooldown = Math.max(0, target.cooldown - dt);
-    this.equipment.forEach((e, i) => {
-      for (const key of [
-        "shield",
-        "stun",
-        "turbo",
-        "immunity",
-        "cooldown",
-      ] as const)
-        e[key] = Math.max(0, e[key] - dt);
-      if (!e.active) return;
+    const pickups = this.pickups;
+    for (let i = 0; i < pickups.length; i++)
+      pickups[i].cooldown = Math.max(0, pickups[i].cooldown - dt);
+    const targets = this.targets;
+    for (let i = 0; i < targets.length; i++)
+      targets[i].cooldown = Math.max(0, targets[i].cooldown - dt);
+    const equipment = this.equipment;
+    for (let i = 0; i < equipment.length; i++) {
+      const e = equipment[i];
+      e.shield = Math.max(0, e.shield - dt);
+      e.stun = Math.max(0, e.stun - dt);
+      e.turbo = Math.max(0, e.turbo - dt);
+      e.immunity = Math.max(0, e.immunity - dt);
+      e.cooldown = Math.max(0, e.cooldown - dt);
+      if (!e.active) continue;
       if (e.stun > 0) {
         const drag = Math.exp(-2.1 * dt);
         e.state.vx *= drag;
@@ -141,8 +157,9 @@ export class ItemSystem {
         e.state.vz += Math.cos(e.state.yaw) * 8 * dt;
       }
       e.state.speed = Math.hypot(e.state.vx, e.state.vz);
-      if (e.item) return;
-      for (const pickup of this.pickups)
+      if (e.item) continue;
+      for (let j = 0; j < pickups.length; j++) {
+        const pickup = pickups[j];
         if (
           pickup.cooldown === 0 &&
           Math.hypot(e.state.x - pickup.x, e.state.z - pickup.z) < 1.55
@@ -154,7 +171,8 @@ export class ItemSystem {
           this.events.push({ type: "pickup", owner: i, kind: pickup.kind });
           break;
         }
-    });
+      }
+    }
   }
   use(owner: number): boolean {
     const e = this.equipment[owner];
@@ -223,6 +241,7 @@ export class ItemSystem {
     }
   }
   drainEvents() {
+    if (this.events.length === 0) return NO_EVENTS;
     const events = this.events;
     this.events = [];
     return events;

@@ -85,6 +85,7 @@ export function driveRival(
   peers: VehicleState[],
   width: number,
   time: number,
+  out?: Input,
 ): Input {
   const profile = RIVAL_PROFILES[brain.profileIndex];
   const dt =
@@ -158,10 +159,14 @@ export function driveRival(
     Math.abs(error) < 0.7 &&
     corner > 0.14 &&
     !brain.avoiding;
-  return {
-    throttle: clamp((brain.desiredSpeed - state.speed) * 0.7, -0.6, 1),
-    steer: clamp(-error * 1.65 + state.yawRate * 0.14, -1, 1),
-    brake,
-    boost,
-  };
+  const throttle = clamp((brain.desiredSpeed - state.speed) * 0.7, -0.6, 1);
+  const steer = clamp(-error * 1.65 + state.yawRate * 0.14, -1, 1);
+  if (out) {
+    out.throttle = throttle;
+    out.steer = steer;
+    out.brake = brake;
+    out.boost = boost;
+    return out;
+  }
+  return { throttle, steer, brake, boost };
 }
