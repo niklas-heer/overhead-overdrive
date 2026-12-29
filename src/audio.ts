@@ -1,12 +1,26 @@
+import {
+  SURFACE_PROFILES,
+  Tapper,
+  createAirLayer,
+  createToneLayer,
+  type AirLayer,
+} from "./audio-layers";
 import type { Input, VehicleState } from "./physics";
+import type { Surface } from "./presentation";
 
-type AirLayer = {
-  gain: GainNode;
-  filter: BiquadFilterNode;
-  source: AudioBufferSourceNode;
-};
 const clamp = (value: number, min = 0, max = 1) =>
   Math.max(min, Math.min(max, value));
+
+/** Lateral slide speed (m/s) at which drift friction reaches full brightness. */
+const FULL_SLIP = 6;
+/** The lamp must rest this long (s) before its relay can click again. */
+const RELAY_REARM = 0.25;
+/** Struck-bell partials: frequency ratio, level, share of the ring time. */
+const BELL_PARTIALS = [
+  [1, 1, 1],
+  [2, 0.42, 0.7],
+  [2.76, 0.2, 0.42],
+] as const;
 
 /** Original projector foley. Nothing is created or played until the user enables sound. */
 export class GameAudio {
@@ -20,12 +34,27 @@ export class GameAudio {
   private friction: AirLayer | null = null;
   private overdrive: AirLayer | null = null;
   private hum: GainNode | null = null;
+  private shimmer: GainNode | null = null;
+  private blades: GainNode | null = null;
+  private bladeBand: BiquadFilterNode | null = null;
+  private rotor: OscillatorNode | null = null;
+  private joints: Tapper | null = null;
+  private relay: Tapper | null = null;
   private noise: AudioBuffer | null = null;
   private volume = 0.65;
+  private surface = SURFACE_PROFILES.tile;
   private travelled = 0;
+  private nextTap = SURFACE_PROFILES.tile.jointGap;
+  private rearCaster = false;
+  private jitterSeed = 161803;
+  private fanLoad = 0;
+  private overheated = false;
+  private lampRested = RELAY_REARM;
+  private isQuiet = true;
   private voices = 0;
   private lastHit = -Infinity;
   private lastLaser = -Infinity;
+  private lastUi = -Infinity;
 
   // Injecting an offline context permits rendering and measuring the actual game mix.
   constructor(
@@ -69,76 +98,211 @@ export class GameAudio {
     }
   }
 
+  /** Choose the floor under the casters. The rolling sound glides to it. */
+  setSurface(surface: Surface) {
+    this.surface = SURFACE_PROFILES[surface];
+  }
+
+  // Runs every simulation step: reschedules persistent nodes, never creates any.
   update(state: VehicleState, input: Input, dt = 1 / 60) {
     if (!this.enabled || !this.context) return;
     const time = this.context.currentTime;
-    const speed = clamp(Math.abs(state.speed) / 23);
-    const boosting =
-      state.driftTurbo > 0 ||
-      (input.boost &&
-        state.boost > 0.02 &&
-        state.heat < 0.98 &&
-        input.throttle > 0);
-    this.dynamics!.gain.setTargetAtTime(1, time, 0.15);
-    // The cooling fan follows lamp load, not vehicle RPM. No ever-rising engine whine.
-    this.fan!.gain.gain.setTargetAtTime(
-      0.085 + clamp(state.heat) * 0.035,
-      time,
-      0.5,
-    );
-    this.fan!.filter.frequency.setTargetAtTime(
-      570 + clamp(state.heat) * 160,
-      time,
-      0.65,
-    );
+    const elapsed = clamp(dt, 0, 0.1);
+    const travel = Math.abs(state.speed);
+    const speed = clamp(travel / 23);
+    const heat = clamp(state.heat);
+    // The lamp locks out when it overheats and returns once cooled, as in physics.ts.
+    if (heat >= 0.98) this.overheated = true;
+    else if (heat <= 0.4) this.overheated = false;
+    const lampBoost =
+      input.boost &&
+      !input.brake &&
+      state.boost > 0.02 &&
+      !this.overheated &&
+      input.throttle > 0;
+    const boosting = lampBoost || state.driftTurbo > 0;
+    if (this.isQuiet) {
+      this.isQuiet = false;
+      this.dynamics!.gain.setTargetAtTime(1, time, 0.15);
+    }
+
+    // The cooling fan follows lamp load, not vehicle RPM. No ever-rising engine
+    // whine. Its rotor spins up briskly and takes longer to coast down.
+    this.fanLoad +=
+      (heat - this.fanLoad) *
+      (1 - Math.exp(-elapsed / (heat > this.fanLoad ? 0.9 : 2.4)));
+    const load = this.fanLoad;
+    this.fan!.gain.gain.setTargetAtTime(0.085 + load * 0.035, time, 0.2);
+    this.fan!.filter.frequency.setTargetAtTime(570 + load * 160, time, 0.2);
+    this.blades!.gain.setTargetAtTime(0.08 + load * 0.13, time, 0.2);
+    this.bladeBand!.frequency.setTargetAtTime(235 + load * 190, time, 0.2);
+    this.rotor!.frequency.setTargetAtTime(6.5 + load * 7, time, 0.2);
+
+    // Mains hum keeps its pitch. Boost current only adds upper harmonics.
     this.hum!.gain.setTargetAtTime(
       0.014 + Math.abs(input.throttle) * 0.003,
       time,
       0.3,
     );
+    this.shimmer!.gain.setTargetAtTime(
+      boosting ? 0.0055 : 0,
+      time,
+      boosting ? 0.14 : 0.35,
+    );
+    // An almost empty capacitor flickers on and off; the relay must not chatter.
+    if (lampBoost) {
+      if (this.lampRested >= RELAY_REARM)
+        this.relay!.strike(time, 2500, 430, 0.35, 0.08, 0.008);
+      this.lampRested = 0;
+    } else this.lampRested += elapsed;
+
+    const surface = this.surface;
     this.wheels!.gain.gain.setTargetAtTime(
-      Math.pow(speed, 1.25) * 0.23,
+      Math.pow(speed, 1.25) * surface.level,
       time,
       0.18,
     );
     this.wheels!.filter.frequency.setTargetAtTime(
-      230 + speed * 360,
+      surface.cutoff + speed * surface.cutoffSpan,
       time,
-      0.25,
+      0.2,
     );
+    this.wheels!.cut.frequency.setTargetAtTime(surface.highpass, time, 0.2);
+
+    // Sideways slide speed and banked charge both open up the rubber scrub.
+    const slip = clamp(
+      Math.abs(
+        state.vx * Math.cos(state.yaw) - state.vz * Math.sin(state.yaw),
+      ) / FULL_SLIP,
+    );
+    const charge = clamp(state.driftCharge);
     this.friction!.gain.gain.setTargetAtTime(
-      state.drifting ? 0.09 * speed : 0,
+      state.drifting ? speed * (0.062 + slip * 0.008 + charge * 0.006) : 0,
       time,
       0.1,
+    );
+    this.friction!.filter.frequency.setTargetAtTime(
+      900 + slip * 550 + charge * 850,
+      time,
+      0.12,
     );
     this.overdrive!.gain.gain.setTargetAtTime(
       boosting ? 0.12 : 0,
       time,
       boosting ? 0.2 : 0.3,
     );
-    // Quiet wheel joints give a sense of travel without a repeated ticking loop.
-    this.travelled += Math.abs(state.speed) * clamp(dt, 0, 0.1);
-    if (this.travelled > 7.5 && speed > 0.15) {
-      this.travelled %= 7.5;
-      this.note(170, 110, 0.045, 0.009 * speed, 0, this.dynamics!);
+
+    // Joints pass by distance, so their rhythm is the travel speed.
+    this.travelled += travel * elapsed;
+    if (this.travelled >= this.nextTap) {
+      this.travelled -= this.nextTap;
+      this.rearCaster = !this.rearCaster;
+      const gap = this.rearCaster ? surface.axleGap : surface.jointGap;
+      this.nextTap = gap * (1 + surface.jitter * this.jitter());
+      if (this.travelled >= this.nextTap) this.travelled = 0;
+      if (surface.tapLevel > 0 && travel > 0.6)
+        this.joints!.strike(
+          time,
+          surface.tapBand * (this.rearCaster ? 1 : 0.86),
+          surface.tapBody * (this.rearCaster ? 1 : 0.86),
+          surface.tapBodyMix,
+          surface.tapLevel * (0.3 + speed * 0.7),
+          surface.tapDecay,
+        );
     }
   }
 
+  /** Fade the driving bus. Safe to call every frame: only the first call schedules. */
   quiet() {
-    if (this.context && this.dynamics) {
-      this.dynamics.gain.setTargetAtTime(0, this.context.currentTime, 0.09);
-      this.travelled = 0;
+    if (this.isQuiet || !this.context || !this.dynamics) return;
+    this.isQuiet = true;
+    this.dynamics.gain.setTargetAtTime(0, this.context.currentTime, 0.09);
+    this.travelled = 0;
+  }
+
+  /** 3, 2, 1: projector relay ticks. 0: the halogen lamp ignites. */
+  countdown(value: 3 | 2 | 1 | 0) {
+    if (value > 0) {
+      const pitch = 440 * Math.pow(2, ((3 - value) * 2) / 12);
+      this.tick(2200 + (3 - value) * 250, 0.035, 0.125);
+      this.note(pitch / 2, pitch / 2.4, 0.06, 0.05);
+      this.note(pitch, pitch, 0.13, 0.034, 0.004);
+      return;
+    }
+    this.tick(2600, 0.035, 0.12);
+    this.note(150, 90, 0.12, 0.05);
+    this.puff(420, 0.55, 0.09, 3200);
+    this.swell(293.66, 0.75, 0.024);
+    this.swell(440, 0.75, 0.018);
+    this.note(880, 880, 0.55, 0.038, 0.03);
+    this.note(1174.66, 1174.66, 0.65, 0.028, 0.09);
+  }
+  lap(finalLap: boolean) {
+    if (!finalLap) {
+      this.strikeBell(987.77, 0.75, 0.055);
+      return;
+    }
+    this.strikeBell(1174.66, 0.3, 0.056);
+    this.strikeBell(1318.51, 0.6, 0.052, 0.15);
+  }
+  finish(won: boolean) {
+    if (!won) {
+      this.strikeBell(783.99, 0.6, 0.036);
+      this.strikeBell(523.25, 1.1, 0.036, 0.28);
+      return;
+    }
+    this.strikeBell(1046.5, 0.5, 0.056);
+    this.strikeBell(1046.5, 1.1, 0.056, 0.22);
+    this.swell(261.63, 1.6, 0.03, 0.3);
+    this.swell(329.63, 1.6, 0.024, 0.34);
+    this.swell(392, 1.6, 0.022, 0.38);
+    this.swell(523.25, 1.6, 0.018, 0.42);
+  }
+  /** Small switches and detents. Rapid repeats, such as dragging, are thinned. */
+  ui(kind: "click" | "select" | "swatch" | "confirm" | "error") {
+    if (!this.context || this.context.currentTime - this.lastUi < 0.03) return;
+    this.lastUi = this.context.currentTime;
+    switch (kind) {
+      case "click":
+        this.tick(1900, 0.022, 0.09);
+        this.note(420, 330, 0.035, 0.016);
+        break;
+      case "select":
+        this.tick(1700, 0.022, 0.08);
+        this.tick(2300, 0.02, 0.07, 0.038);
+        this.note(520, 560, 0.05, 0.015, 0.038);
+        break;
+      case "swatch":
+        this.tick(2700, 0.016, 0.06);
+        this.note(760, 720, 0.04, 0.011);
+        break;
+      case "confirm":
+        this.tick(1500, 0.028, 0.1);
+        this.note(523.25, 523.25, 0.09, 0.02, 0.012);
+        this.note(783.99, 783.99, 0.14, 0.018, 0.075);
+        break;
+      case "error":
+        this.tick(700, 0.035, 0.09);
+        this.note(196, 175, 0.075, 0.032);
+        this.note(165, 147, 0.1, 0.032, 0.1);
+        break;
     }
   }
 
+  /** A latch drops into place, with a small brass ring. */
   driftReady() {
-    this.note(660, 740, 0.08, 0.028);
-    this.note(880, 990, 0.11, 0.024, 0.07);
+    this.tick(2500, 0.022, 0.1);
+    this.note(250, 170, 0.045, 0.032);
+    this.tick(1700, 0.028, 0.075, 0.032);
+    this.note(1480, 1480, 0.17, 0.028, 0.032);
+    this.note(2330, 2330, 0.11, 0.011, 0.032);
   }
+  /** Spring lets go, the trolley body thumps, air rushes past. */
   driftRelease() {
-    this.puff(850, 0.18, 0.11);
-    this.note(185, 95, 0.065, 0.065);
-    this.note(440, 880, 0.19, 0.026, 0.035);
+    this.tick(1900, 0.025, 0.085);
+    this.note(330, 760, 0.075, 0.03);
+    this.note(135, 58, 0.17, 0.085, 0.012);
+    this.puff(700, 0.3, 0.13, 2500, 0.015);
   }
   mischief() {
     this.puff(1500, 0.16, 0.055);
@@ -231,41 +395,66 @@ export class GameAudio {
       left[i] = center * 0.8 + random() * 0.2;
       right[i] = center * 0.8 + random() * 0.2;
     }
-    this.fan = this.air(570, 80, 0);
-    this.wheels = this.air(380, 100, 1.4);
-    this.friction = this.air(1300, 390, 2.9);
-    this.overdrive = this.air(1050, 180, 4.1);
-    this.hum = context.createGain();
-    this.hum.gain.value = 0;
-    const oscillator = context.createOscillator();
-    oscillator.type = "sine";
-    oscillator.frequency.value = 96;
-    oscillator.connect(this.hum);
-    this.hum.connect(this.dynamics);
-    oscillator.start();
+    const noise = this.noise,
+      bus = this.dynamics;
+    this.fan = createAirLayer(context, noise, bus, 570, 80, 0);
+    this.wheels = createAirLayer(context, noise, bus, 380, 100, 1.4);
+    this.friction = createAirLayer(context, noise, bus, 1300, 390, 2.9);
+    this.overdrive = createAirLayer(context, noise, bus, 1050, 180, 4.1);
+    this.initializeFan(context, noise, bus);
+    // German 50 Hz mains: the filament hums at twice the line frequency.
+    this.hum = createToneLayer(context, bus, [
+      [100, 1],
+      [50, 0.4],
+    ]);
+    // Close pairs beat slowly, so the harmonics shimmer rather than whine.
+    this.shimmer = createToneLayer(context, bus, [
+      [400, 0.6],
+      [402.7, 0.6],
+      [600, 0.35],
+      [603.9, 0.35],
+      [800, 0.18],
+    ]);
+    this.joints = new Tapper(context, noise, bus, 5.2);
+    this.relay = new Tapper(context, noise, bus, 3.6);
   }
 
-  private air(frequency: number, highpass: number, offset: number): AirLayer {
-    const context = this.context!;
+  /** Blade resonance: a narrow band of fan air, pulsed once per rotor turn. */
+  private initializeFan(
+    context: BaseAudioContext,
+    noise: AudioBuffer,
+    bus: AudioNode,
+  ) {
     const source = context.createBufferSource();
-    source.buffer = this.noise;
+    source.buffer = noise;
     source.loop = true;
-    const filter = context.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.value = frequency;
-    filter.Q.value = 0.55;
-    const cut = context.createBiquadFilter();
-    cut.type = "highpass";
-    cut.frequency.value = highpass;
-    cut.Q.value = 0.55;
-    const gain = context.createGain();
-    gain.gain.value = 0;
-    source.connect(filter);
-    filter.connect(cut);
-    cut.connect(gain);
-    gain.connect(this.dynamics!);
-    source.start(0, offset);
-    return { source, filter, gain };
+    this.bladeBand = context.createBiquadFilter();
+    this.bladeBand.type = "bandpass";
+    this.bladeBand.frequency.value = 235;
+    this.bladeBand.Q.value = 7;
+    const pulse = context.createGain();
+    pulse.gain.value = 0.75;
+    this.rotor = context.createOscillator();
+    this.rotor.type = "sine";
+    this.rotor.frequency.value = 6.5;
+    const depth = context.createGain();
+    depth.gain.value = 0.25;
+    this.rotor.connect(depth);
+    depth.connect(pulse.gain);
+    this.blades = context.createGain();
+    this.blades.gain.value = 0;
+    source.connect(this.bladeBand);
+    this.bladeBand.connect(pulse);
+    pulse.connect(this.blades);
+    this.blades.connect(bus);
+    source.start(0, 2.2);
+    this.rotor.start();
+  }
+
+  /** Repeatable value from -0.5 to 0.5. */
+  private jitter() {
+    this.jitterSeed = (Math.imul(this.jitterSeed, 1664525) + 1013904223) | 0;
+    return (this.jitterSeed >>> 0) / 4294967296 - 0.5;
   }
 
   private envelope(
@@ -273,12 +462,10 @@ export class GameAudio {
     start: number,
     duration: number,
     volume: number,
+    attack = Math.min(0.012, duration * 0.2),
   ) {
     gain.setValueAtTime(0, start);
-    gain.linearRampToValueAtTime(
-      volume,
-      start + Math.min(0.012, duration * 0.2),
-    );
+    gain.linearRampToValueAtTime(volume, start + attack);
     gain.exponentialRampToValueAtTime(0.00001, start + duration);
     gain.linearRampToValueAtTime(0, start + duration + 0.015);
   }
@@ -289,7 +476,7 @@ export class GameAudio {
     duration: number,
     volume: number,
     delay = 0,
-    destination?: AudioNode,
+    attack?: number,
   ) {
     if (!this.enabled || !this.context || this.voices >= 24) return;
     const context = this.context,
@@ -299,9 +486,9 @@ export class GameAudio {
     oscillator.type = "sine";
     oscillator.frequency.setValueAtTime(from, start);
     oscillator.frequency.exponentialRampToValueAtTime(to, start + duration);
-    this.envelope(gain.gain, start, duration, volume);
+    this.envelope(gain.gain, start, duration, volume, attack);
     oscillator.connect(gain);
-    gain.connect(destination ?? this.effects!);
+    gain.connect(this.effects!);
     this.voices++;
     oscillator.onended = () => {
       oscillator.disconnect();
@@ -312,18 +499,82 @@ export class GameAudio {
     oscillator.stop(start + duration + 0.02);
   }
 
-  private puff(frequency: number, duration: number, volume: number) {
+  /** A chord tone that blooms like a warming filament. */
+  private swell(
+    frequency: number,
+    duration: number,
+    volume: number,
+    delay = 0,
+  ) {
+    this.note(frequency, frequency, duration, volume, delay, 0.09);
+  }
+
+  private strikeBell(
+    frequency: number,
+    duration: number,
+    volume: number,
+    delay = 0,
+  ) {
+    this.tick(2600, 0.02, volume * 0.8, delay);
+    for (const [ratio, level, ring] of BELL_PARTIALS)
+      this.note(
+        frequency * ratio,
+        frequency * ratio,
+        duration * ring,
+        volume * level,
+        delay,
+        0.004,
+      );
+  }
+
+  /** Soft air burst, optionally sweeping its brightness. */
+  private puff(
+    frequency: number,
+    duration: number,
+    volume: number,
+    to = frequency,
+    delay = 0,
+  ) {
+    this.burst("lowpass", 0.55, frequency, to, duration, volume, delay);
+  }
+
+  /** Dry mechanical contact. */
+  private tick(frequency: number, duration: number, volume: number, delay = 0) {
+    this.burst(
+      "bandpass",
+      1.4,
+      frequency,
+      frequency,
+      duration,
+      volume,
+      delay,
+      0.002,
+    );
+  }
+
+  private burst(
+    type: BiquadFilterType,
+    q: number,
+    from: number,
+    to: number,
+    duration: number,
+    volume: number,
+    delay: number,
+    attack?: number,
+  ) {
     if (!this.enabled || !this.context || this.voices >= 24) return;
     const context = this.context,
-      start = context.currentTime;
+      start = context.currentTime + delay;
     const source = context.createBufferSource(),
       filter = context.createBiquadFilter(),
       gain = context.createGain();
     source.buffer = this.noise;
-    filter.type = "lowpass";
-    filter.frequency.value = frequency;
-    filter.Q.value = 0.55;
-    this.envelope(gain.gain, start, duration, volume);
+    filter.type = type;
+    filter.frequency.setValueAtTime(from, start);
+    if (to !== from)
+      filter.frequency.exponentialRampToValueAtTime(to, start + duration);
+    filter.Q.value = q;
+    this.envelope(gain.gain, start, duration, volume, attack);
     source.connect(filter);
     filter.connect(gain);
     gain.connect(this.effects!);
