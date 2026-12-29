@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { VehicleState } from "./physics";
 
 const stickColors = (color: string) => ({
@@ -45,6 +46,11 @@ export type RiderAnimationOptions = {
   stun: number;
   turbo: boolean;
   celebrating: boolean;
+  /** Boost is burning right now; implied by `turbo` when omitted. */
+  boosting?: boolean;
+  overheated?: boolean;
+  /** A caster kick fired this frame; also detected from `driftTurbo`. */
+  kick?: boolean;
 };
 export type RiderRig = {
   group: THREE.Group;
@@ -61,10 +67,15 @@ type Limb = {
   lowerLength: number;
   pole: THREE.Vector3;
 };
+type DynamicBatch = {
+  batch: THREE.InstancedMesh;
+  sources: THREE.Mesh[];
+  /** The articulated part carrying each source; null when it sits on the group. */
+  owners: (THREE.Object3D | null)[];
+};
 type InternalRig = RiderRig & {
   torso: THREE.Group;
   head: THREE.Group;
-  scarf: THREE.Group[];
   arms: Limb[];
   legs: Limb[];
   shoulders: THREE.Vector3[];
@@ -75,14 +86,112 @@ type InternalRig = RiderRig & {
   nod: number;
   look: number;
   cheer: number;
+  kick: number;
+  previousTurbo: number;
   disposed: boolean;
-  dynamicBatches: { batch: THREE.InstancedMesh; sources: THREE.Mesh[] }[];
+  dynamicBatches: DynamicBatch[];
 };
 const rigs = new WeakMap<THREE.Group, InternalRig>();
 const UP = new THREE.Vector3(0, 1, 0);
 const normalInput = (n: number, fallback = 0) =>
   Number.isFinite(n) ? n : fallback;
 const clamp = THREE.MathUtils.clamp;
+
+const INK = new THREE.Color("#26383d"),
+  STEEL = new THREE.Color("#8e9b98");
+
+/** Paints every vertex one colour, so parts of a merged mesh share a material. */
+function tint(geometry: THREE.BufferGeometry, color: THREE.Color) {
+  const count = geometry.attributes.position.count,
+    colors = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) color.toArray(colors, i * 3);
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return geometry;
+}
+function merge(parts: THREE.BufferGeometry[]) {
+  const merged = mergeGeometries(parts);
+  for (const part of parts) part.dispose();
+  return merged;
+}
+
+/** Tessellated once and kept for the whole session; riders never dispose these. */
+let templates: {
+  sphere: THREE.BufferGeometry;
+  capsule: THREE.BufferGeometry;
+  face: THREE.BufferGeometry;
+  decks: Map<string, THREE.BufferGeometry>;
+} | null = null;
+function getTemplates() {
+  if (templates) return templates;
+  const eyes = [-1, 1].map((side) =>
+    new THREE.SphereGeometry(1, 6, 5)
+      .scale(0.021, 0.026, 0.011)
+      .translate(side * 0.067, 0.041, 0.189),
+  );
+  const smile = new THREE.TorusGeometry(0.051, 0.008, 4, 10, Math.PI)
+    .rotateZ(Math.PI)
+    .translate(0, -0.042, 0.2);
+  templates = {
+    sphere: new THREE.SphereGeometry(1, 10, 8),
+    capsule: new THREE.CapsuleGeometry(1, 1, 2, 6),
+    face: merge([...eyes, smile]),
+    decks: new Map(),
+  };
+  return templates;
+}
+/** Rear footboard: steel tray, grip mat, two braces and team-coloured rails. */
+function getDeck(color: string) {
+  const { decks } = getTemplates();
+  let deck = decks.get(color);
+  if (!deck) {
+    const team = new THREE.Color(color);
+    const box = (
+      x: number,
+      y: number,
+      z: number,
+      w: number,
+      h: number,
+      d: number,
+      paint: THREE.Color,
+    ) => tint(new THREE.BoxGeometry(w, h, d).translate(x, y, z), paint);
+    const parts = [
+      box(0, 0.385, -0.96, 0.92, 0.085, 0.76, STEEL),
+      box(0, 0.434, -1.02, 0.8, 0.014, 0.56, INK),
+    ];
+    for (const side of [-1, 1])
+      parts.push(
+        box(side * 0.32, 0.355, -0.71, 0.065, 0.11, 0.65, STEEL),
+        box(side * 0.38, 0.452, -1.02, 0.035, 0.012, 0.47, team),
+      );
+    deck = merge(parts);
+    decks.set(color, deck);
+  }
+  return deck;
+}
+/**
+ * A disposable view of a template. It reuses the template's vertex arrays, so
+ * nothing is tessellated or copied per rider, but has its own GPU handles, so
+ * disposing one rider can never pull buffers out from under another.
+ */
+function share(template: THREE.BufferGeometry) {
+  const view = new THREE.BufferGeometry();
+  // Keep the original type name; Three declares it read-only.
+  Object.assign(view, { type: template.type });
+  for (const [name, attribute] of Object.entries(template.attributes))
+    view.setAttribute(
+      name,
+      new THREE.BufferAttribute(
+        attribute.array,
+        attribute.itemSize,
+        attribute.normalized,
+      ),
+    );
+  if (template.index)
+    view.setIndex(new THREE.BufferAttribute(template.index.array, 1));
+  if (!template.boundingSphere) template.computeBoundingSphere();
+  view.boundingSphere = template.boundingSphere!.clone();
+  return view;
+}
 
 /** Adds a cheerful, single-color 3D stick figure to the trolley's rear deck. */
 export function attachRider(projector: THREE.Group, style = 0): RiderRig {
@@ -95,27 +204,34 @@ export function attachRider(projector: THREE.Group, style = 0): RiderRig {
   const group = new THREE.Group();
   group.name = "rider";
   parent.add(group);
-  const sphere = new THREE.SphereGeometry(1, 12, 9),
-    cube = new THREE.BoxGeometry(1, 1, 1),
-    capsule = new THREE.CapsuleGeometry(1, 1, 4, 8);
+  const shared = getTemplates();
+  const sphere = share(shared.sphere),
+    capsule = share(shared.capsule),
+    faceGeometry = share(shared.face),
+    deckGeometry = share(getDeck(profile.colors.accent));
   const color = new THREE.MeshStandardMaterial({
     color: profile.colors.top,
     roughness: 0.8,
   });
-  const ink = new THREE.MeshStandardMaterial({
-    color: "#26383d",
-    roughness: 0.88,
+  const ink = new THREE.MeshStandardMaterial({ color: INK, roughness: 0.88 });
+  const deckMaterial = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.6,
+    metalness: 0.2,
   });
-  const steel = new THREE.MeshStandardMaterial({
-    color: "#8e9b98",
-    roughness: 0.45,
-    metalness: 0.45,
-  });
-  const geometries = new Set<THREE.BufferGeometry>([sphere, cube, capsule]);
-  const materials = new Set<THREE.Material>([color, ink, steel]);
-  function mesh(
+  const resources = [
+    sphere,
+    capsule,
+    faceGeometry,
+    deckGeometry,
+    color,
+    ink,
+    deckMaterial,
+  ];
+  const sources: THREE.Mesh[] = [];
+  /** An invisible rig endpoint; the instanced batches draw its shape. */
+  function part(
     geometry: THREE.BufferGeometry,
-    material: THREE.Material,
     x: number,
     y: number,
     z: number,
@@ -124,59 +240,38 @@ export function attachRider(projector: THREE.Group, style = 0): RiderRig {
     sz: number,
     owner: THREE.Object3D = group,
   ) {
-    const m = new THREE.Mesh(geometry, material);
+    const m = new THREE.Mesh(geometry, color);
     m.name = "rider-detail";
     m.position.set(x, y, z);
     m.scale.set(sx, sy, sz);
-    m.castShadow = true;
-    m.receiveShadow = true;
+    m.visible = false;
     owner.add(m);
+    sources.push(m);
     return m;
   }
-  const ball = (
-    x: number,
-    y: number,
-    z: number,
-    sx: number,
-    sy: number,
-    sz: number,
-    material: THREE.Material = color,
-    owner: THREE.Object3D = group,
-  ) => mesh(sphere, material, x, y, z, sx, sy, sz, owner);
-  const box = (
-    x: number,
-    y: number,
-    z: number,
-    sx: number,
-    sy: number,
-    sz: number,
-    material: THREE.Material,
-    owner: THREE.Object3D = group,
-  ) => mesh(cube, material, x, y, z, sx, sy, sz, owner);
   // The familiar deck stays physically connected to the trolley's lower shelf.
-  box(0, 0.385, -0.96, 0.92, 0.085, 0.76, steel);
-  box(0, 0.434, -1.02, 0.8, 0.014, 0.56, ink);
-  for (const side of [-1, 1]) {
-    box(side * 0.32, 0.355, -0.71, 0.065, 0.11, 0.65, steel);
-    box(side * 0.38, 0.452, -1.02, 0.035, 0.012, 0.47, color);
-  }
+  const deck = new THREE.Mesh(deckGeometry, deckMaterial);
+  deck.name = "rider-deck";
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  group.add(deck);
   const torso = new THREE.Group();
   torso.name = "rider-torso";
   group.add(torso);
-  mesh(capsule, color, 0, 0.22, 0, 0.079, 0.48 / 3, 0.079, torso);
-  ball(0, -0.025, 0, 0.085, 0.065, 0.075, color, torso);
+  // Overlapping ellipsoids make the torso, so it joins the sphere batch.
+  part(sphere, 0, 0.25, 0, 0.084, 0.2, 0.08, torso);
+  part(sphere, 0, 0.175, 0, 0.083, 0.2, 0.08, torso);
+  part(sphere, 0, 0.1, 0, 0.082, 0.19, 0.079, torso);
   const head = new THREE.Group();
   head.name = "rider-head";
   head.position.set(0, 0.635, 0);
   torso.add(head);
   // A pure round head and three black marks: no skin, hair, clothes or floating face textures.
-  ball(0, 0, 0, 0.204, 0.204, 0.204, color, head);
-  for (const side of [-1, 1])
-    ball(side * 0.067, 0.041, 0.189, 0.019, 0.023, 0.011, ink, head);
-  const smileGeometry = new THREE.TorusGeometry(0.051, 0.008, 5, 16, Math.PI);
-  geometries.add(smileGeometry);
-  const smile = mesh(smileGeometry, ink, 0, -0.042, 0.2, 1, 1, 1, head);
-  smile.rotation.z = Math.PI;
+  part(sphere, 0, 0, 0, 0.204, 0.204, 0.204, head);
+  // Too small to cast a readable shadow.
+  const face = new THREE.Mesh(faceGeometry, ink);
+  face.name = "rider-face";
+  head.add(face);
   const hands: THREE.Mesh[] = [],
     feet: THREE.Group[] = [],
     arms: Limb[] = [],
@@ -191,9 +286,9 @@ export function attachRider(projector: THREE.Group, style = 0): RiderRig {
     pole: THREE.Vector3,
   ): Limb {
     return {
-      upper: mesh(capsule, color, 0, 0, 0, radius, 1, radius),
-      lower: mesh(capsule, color, 0, 0, 0, radius * 0.92, 1, radius * 0.92),
-      joint: ball(0, 0, 0, radius, radius, radius),
+      upper: part(capsule, 0, 0, 0, radius, 1, radius),
+      lower: part(capsule, 0, 0, 0, radius * 0.92, 1, radius * 0.92),
+      joint: part(sphere, 0, 0, 0, radius, radius, radius),
       upperLength,
       lowerLength,
       pole,
@@ -215,24 +310,46 @@ export function attachRider(projector: THREE.Group, style = 0): RiderRig {
       chain.lower.name = `rider-${kind}-${sideName}-lower`;
       chain.joint.name = `rider-${kind}-${sideName}-joint`;
     }
-    const hand = ball(side * 0.34, 1.23, -0.66, 0.053, 0.053, 0.057);
+    const hand = part(sphere, side * 0.34, 1.23, -0.66, 0.053, 0.053, 0.057);
     hand.name = `rider-hand-${sideName}`;
     hands.push(hand);
     const foot = new THREE.Group();
     foot.name = `rider-foot-${sideName}`;
     foot.position.set(side * 0.205, 0.485, -1.035);
     group.add(foot);
-    ball(0, 0, 0.01, 0.065, 0.055, 0.11, color, foot);
+    part(sphere, 0, 0, 0.01, 0.065, 0.055, 0.11, foot);
     feet.push(foot);
     shoeAnchors.push(new THREE.Vector3(side * 0.205, 0.535, -1.07));
   }
-  let rig: InternalRig;
-  rig = {
+  const bones = [...arms, ...legs].flatMap((chain) => [
+    chain.upper,
+    chain.lower,
+  ]);
+  const balls = sources.filter((source) => source.geometry === sphere);
+  const dynamicBatches = [bones, balls].map((list): DynamicBatch => {
+    const batch = new THREE.InstancedMesh(list[0].geometry, color, list.length);
+    batch.name = "rider-articulated-lines";
+    batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    batch.castShadow = true;
+    batch.receiveShadow = true;
+    // Covers every pose, including the finish wave, so offscreen rivals cull.
+    batch.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(0, 1.1, -0.8),
+      2.2,
+    );
+    batch.frustumCulled = true;
+    group.add(batch);
+    return {
+      batch,
+      sources: list,
+      owners: list.map((m) => (m.parent === group ? null : m.parent)),
+    };
+  });
+  const rig: InternalRig = {
     group,
     profile,
     torso,
     head,
-    scarf: [],
     arms,
     legs,
     shoulders,
@@ -245,88 +362,37 @@ export function attachRider(projector: THREE.Group, style = 0): RiderRig {
     nod: 0,
     look: 0,
     cheer: 0,
+    kick: 0,
+    previousTurbo: 0,
     disposed: false,
-    dynamicBatches: [],
+    dynamicBatches,
     dispose() {
       if (rig.disposed) return;
       rig.disposed = true;
       group.removeFromParent();
-      group.traverse((o) => {
-        if (o instanceof THREE.Mesh) {
-          if (o instanceof THREE.InstancedMesh) o.dispose();
-          geometries.add(o.geometry);
-          for (const m of Array.isArray(o.material) ? o.material : [o.material])
-            materials.add(m);
-        }
-      });
-      geometries.forEach((g) => g.dispose());
-      materials.forEach((m) => m.dispose());
+      for (const { batch } of dynamicBatches) batch.dispose();
+      for (const resource of resources) resource.dispose();
       if (rigs.get(projector) === rig) rigs.delete(projector);
     },
   };
   rigs.set(projector, rig);
-  // Keep named endpoint meshes as the rig, while drawing the eight bones and six joints in two batches.
-  const dynamicSources = [...arms, ...legs]
-    .flatMap((l) => [l.upper, l.lower, l.joint])
-    .concat(hands);
-  for (const geometry of [capsule, sphere]) {
-    const sources = dynamicSources.filter((m) => m.geometry === geometry),
-      batch = new THREE.InstancedMesh(geometry, color, sources.length);
-    batch.name = "rider-articulated-lines";
-    batch.castShadow = true;
-    batch.receiveShadow = true;
-    batch.frustumCulled = false;
-    sources.forEach((m) => {
-      m.visible = false;
-    });
-    group.add(batch);
-    rig.dynamicBatches.push({ batch, sources });
-  }
-  // Small static detail batches are scoped to articulated parts, so head expressions remain independent.
-  for (const owner of [head, torso, ...feet, group]) {
-    const batches = new Map<string, THREE.Mesh[]>();
-    for (const child of owner.children) {
-      if (
-        !(child instanceof THREE.Mesh) ||
-        child instanceof THREE.InstancedMesh ||
-        Array.isArray(child.material) ||
-        dynamicSources.includes(child)
-      )
-        continue;
-      const key = child.geometry.uuid + child.material.uuid,
-        list = batches.get(key) ?? [];
-      list.push(child);
-      batches.set(key, list);
-    }
-    for (const meshes of batches.values()) {
-      if (meshes.length < 2) continue;
-      const batch = new THREE.InstancedMesh(
-        meshes[0].geometry,
-        meshes[0].material,
-        meshes.length,
-      );
-      batch.name = "rider-details";
-      batch.castShadow = true;
-      batch.receiveShadow = true;
-      meshes.forEach((m, i) => {
-        m.updateMatrix();
-        batch.setMatrixAt(i, m.matrix);
-        m.removeFromParent();
-      });
-      batch.instanceMatrix.needsUpdate = true;
-      batch.computeBoundingSphere();
-      owner.add(batch);
-    }
-  }
-  pose(rig, 0, { idle: false, stun: 0, turbo: false, celebrating: false });
+  pose(rig, 0, false);
   return rig;
+}
+
+/** Removes the projector's rider, if it has one. Safe to call repeatedly. */
+export function disposeRider(projector: THREE.Group): void {
+  rigs.get(projector)?.dispose();
 }
 
 const boneDirection = new THREE.Vector3(),
   poleNormal = new THREE.Vector3(),
   jointPoint = new THREE.Vector3(),
   startPoint = new THREE.Vector3(),
-  endPoint = new THREE.Vector3();
+  endPoint = new THREE.Vector3(),
+  cheerTarget = new THREE.Vector3(),
+  ownerMatrix = new THREE.Matrix4(),
+  instanceMatrix = new THREE.Matrix4();
 function segment(mesh: THREE.Mesh, start: THREE.Vector3, end: THREE.Vector3) {
   boneDirection.subVectors(end, start);
   const length = boneDirection.length();
@@ -363,47 +429,75 @@ function solve(limb: Limb, start: THREE.Vector3, end: THREE.Vector3) {
   segment(limb.upper, start, jointPoint);
   segment(limb.lower, jointPoint, end);
 }
-function pose(rig: InternalRig, time: number, options: RiderAnimationOptions) {
-  const breathe = options.idle
+function pose(rig: InternalRig, time: number, idle: boolean) {
+  const breathe = idle
     ? Math.sin(time * 1.8) * 0.013
     : Math.sin(time * 2.3) * 0.005;
+  // Finish celebration: a small bounce, a shoulder sway and a wide wave.
+  const beat = rig.cheer * Math.sin(time * 9),
+    bounce = rig.cheer * Math.abs(Math.sin(time * 4.5)) * 0.045;
+  const tuck = rig.crouch;
   rig.torso.position.set(
-    -rig.lean * 0.15,
-    1.12 - rig.crouch * 0.13 + breathe,
-    -1.055 + rig.crouch * 0.12,
+    -rig.lean * 0.17,
+    1.12 - tuck * 0.17 - rig.kick * 0.03 + bounce + breathe,
+    -1.055 + tuck * 0.1 - rig.kick * 0.05,
   );
-  rig.torso.rotation.set(-rig.crouch * 0.15, 0, rig.lean * 0.34);
+  // Positive X pitches the chest over the handle; the kick throws it back.
+  rig.torso.rotation.set(
+    tuck * 0.3 - rig.kick * 0.2,
+    rig.look * 0.22,
+    rig.lean * 0.42 + beat * 0.07,
+  );
   rig.torso.updateMatrix();
-  rig.head.rotation.set(rig.nod, rig.look, -rig.lean * 0.19);
+  // Cancel most of the forward pitch so the rider keeps looking down the road.
+  rig.head.rotation.set(
+    rig.nod - tuck * 0.22,
+    rig.look,
+    -rig.lean * 0.3 - beat * 0.1,
+  );
+  rig.head.updateMatrix();
   for (let i = 0; i < 2; i++) {
     startPoint.copy(rig.shoulders[i]).applyMatrix4(rig.torso.matrix);
     endPoint.set(i === 0 ? -0.34 : 0.34, 1.23, -0.66);
     if (i === 1 && rig.cheer > 0) {
-      const wave = Math.sin(time * 7) * 0.07;
-      endPoint.lerp(
-        new THREE.Vector3(0.53 + wave, 1.99 + wave, -0.99),
-        rig.cheer,
+      const wave = Math.sin(time * 9);
+      cheerTarget.set(
+        0.44 + wave * 0.15,
+        2 - Math.abs(wave) * 0.045 + bounce,
+        -0.99,
       );
+      endPoint.lerp(cheerTarget, rig.cheer);
     }
     rig.hands[i].position.copy(endPoint);
-    rig.hands[i].rotation.set(0, 0, i === 1 ? -rig.cheer * 0.4 : 0);
+    rig.hands[i].rotation.set(
+      0,
+      0,
+      i === 1 ? -rig.cheer * 0.4 - beat * 0.35 : 0,
+    );
     solve(rig.arms[i], startPoint, endPoint);
     startPoint.copy(rig.hips[i]).applyMatrix4(rig.torso.matrix);
     solve(rig.legs[i], startPoint, rig.shoeAnchors[i]);
-    const speedFlutter = rig.crouch * 0.18;
-    rig.scarf[i]?.rotation.set(
-      -0.3 -
-        speedFlutter +
-        Math.sin(time * (options.turbo ? 21 : 12) + i) * (0.04 + speedFlutter),
-      Math.sin(time * 9 + i) * (0.04 + speedFlutter),
-      rig.lean * 0.35,
-    );
   }
-  for (const { batch, sources } of rig.dynamicBatches) {
-    sources.forEach((source, index) => {
+  for (const { batch, sources, owners } of rig.dynamicBatches) {
+    for (let i = 0; i < sources.length; i++) {
+      const source = sources[i],
+        owner = owners[i];
       source.updateMatrix();
-      batch.setMatrixAt(index, source.matrix);
-    });
+      if (!owner) {
+        batch.setMatrixAt(i, source.matrix);
+        continue;
+      }
+      if (owner === rig.head)
+        ownerMatrix.multiplyMatrices(rig.torso.matrix, rig.head.matrix);
+      else {
+        owner.updateMatrix();
+        ownerMatrix.copy(owner.matrix);
+      }
+      batch.setMatrixAt(
+        i,
+        instanceMatrix.multiplyMatrices(ownerMatrix, source.matrix),
+      );
+    }
     batch.instanceMatrix.needsUpdate = true;
   }
 }
@@ -418,37 +512,57 @@ export function animateRider(
 ) {
   const rig = rigs.get(projector);
   if (!rig || rig.disposed || !Number.isFinite(dt) || dt <= 0) return;
-  const follow = 1 - Math.exp(-Math.min(dt, 0.06) * 10),
-    speed = Math.abs(normalInput(state.speed));
+  const step = Math.min(dt, 0.06),
+    follow = 1 - Math.exp(-step * 10),
+    // Cornering reads as a reaction, so it leads the slower crouch.
+    snap = 1 - Math.exp(-step * 15),
+    clock = normalInput(time),
+    speed = Math.abs(normalInput(state.speed)),
+    yawRate = normalInput(state.yawRate);
   const lean = clamp(
-    normalInput(state.yawRate) * 0.23 + normalInput(state.roll) * 0.65,
-    -0.6,
-    0.6,
+    yawRate * 0.26 + normalInput(state.roll) * 0.7,
+    -0.68,
+    0.68,
   );
   const brace =
     options.stun > 0 ? 1 : clamp(normalInput(state.collision) * 0.8, 0, 1);
-  rig.lean = THREE.MathUtils.lerp(rig.lean, lean, follow);
-  rig.crouch = THREE.MathUtils.lerp(
-    rig.crouch,
-    clamp(speed / 35 + (options.turbo ? 0.28 : 0) + brace * 0.25, 0, 1),
-    follow,
-  );
+  // The kick arrives as a jump in drift turbo and fades over about 0.3 s.
+  const turbo = normalInput(state.driftTurbo);
+  if (options.kick || turbo > rig.previousTurbo + 0.08) rig.kick = 1;
+  else rig.kick *= Math.exp(-step * 9);
+  if (rig.kick < 1e-3) rig.kick = 0;
+  rig.previousTurbo = turbo;
+  const boosting = options.boosting || options.turbo;
+  const charge = clamp(normalInput(state.driftCharge), 0, 1);
+  // Overheating slumps the rider out of the racing tuck.
+  const crouch =
+    speed / 40 +
+    (boosting ? 0.45 : 0) +
+    charge * 0.2 +
+    brace * 0.25 -
+    (options.overheated ? 0.15 : 0);
+  rig.lean = THREE.MathUtils.lerp(rig.lean, lean, snap);
+  rig.crouch = THREE.MathUtils.lerp(rig.crouch, clamp(crouch, 0, 1), follow);
   rig.nod = THREE.MathUtils.lerp(
     rig.nod,
-    brace * 0.17 +
-      (options.turbo ? 0.08 : 0) +
-      (options.celebrating ? Math.sin(normalInput(time) * 6) * 0.07 : 0),
+    brace * 0.2 +
+      (boosting ? 0.06 : 0) +
+      (options.overheated ? 0.14 : 0) +
+      (options.celebrating ? Math.sin(clock * 9) * 0.09 : 0),
     follow,
   );
+  // Look through the corner, and peek further while a drift is charging.
   rig.look = THREE.MathUtils.lerp(
     rig.look,
-    clamp(normalInput(state.yawRate) * 0.38, -0.46, 0.46) +
-      (options.idle ? Math.sin(normalInput(time) * 0.7) * 0.17 : 0),
-    follow,
+    clamp(yawRate * (0.44 + charge * 0.16), -0.62, 0.62) +
+      (options.idle
+        ? Math.sin(clock * 0.7) * 0.2 + Math.sin(clock * 1.9) * 0.05
+        : 0),
+    snap,
   );
   // Only a finished-race celebration releases the right hand; normal driving stays firmly attached.
   rig.cheer = options.celebrating
     ? THREE.MathUtils.lerp(rig.cheer, 1, follow)
     : 0;
-  pose(rig, normalInput(time), options);
+  pose(rig, clock, options.idle);
 }
